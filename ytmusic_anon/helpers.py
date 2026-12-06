@@ -7,7 +7,8 @@ YTMusic client: ytmusicapi is cheap to construct (it hits one InnerTube config e
 on first use and then caches internally), and keeping it per-call keeps the module free
 of shared mutable state.
 
-All functions here are unauthenticated. See the project memory for why ([[project_goal]]).
+Every function here uses the anonymous, logged-out interface — the same content any
+visitor to music.youtube.com can access without an account.
 """
 
 from __future__ import annotations
@@ -237,19 +238,17 @@ async def pypi_latest_version(
     return str(version) if version else None
 
 
-# Clients whose URLs accept ffmpeg's open-ended ``Range: bytes=0-`` request,
-# ordered by preference. yt-dlp merges each listed client's format list and
-# then the quality selector picks a format — so when all of them have the
-# same m4a 140, the first one here isn't guaranteed to win; m4a/bestaudio
-# plus this order is what lands on ios_producer today. On a playback-time
-# 403 the stream path re-extracts with later entries in turn, so the order
-# here also defines the fallback cascade.
+# Preference order for yt-dlp's player_client when resolving a stream URL.
+# yt-dlp merges each listed client's format list, then the quality selector
+# picks a format. The entries here are ordered by how well their format URLs
+# behave with the open-ended ``Range: bytes=0-`` request ffmpeg sends by
+# default. On a playback-time 403 or transient failure, the stream path
+# re-extracts with later entries in turn, so this order also defines the
+# fallback cascade.
 #
-# ios_producer (new in yt-dlp 2026.11.23) is the current survivor: as of
-# 2026-11-26, googlevideo's CDN started 403-ing naked GETs on tv_simply
-# URLs too (the 2026-11-01 fallback), and ios_producer URLs still accept
-# the plain open-ended Range ffmpeg sends by default. mweb is a last-ditch
-# fallback kept only for the no-PO-token path.
+# ios_producer (added in yt-dlp 2026.11.23) is first because its format URLs
+# return clean 206 responses to ffmpeg's default Range request; tv_simply is
+# the compatibility fallback; mweb is kept for the no-PO-token path only.
 _CLIENT_CASCADE_WITH_PO: tuple[str, ...] = ("ios_producer", "tv_simply")
 _CLIENT_CASCADE_NO_PO: tuple[str, ...] = ("ios_producer", "tv_simply", "mweb")
 
@@ -268,27 +267,24 @@ async def extract_stream_format(
     audio_channels, audio_ext, ...). Caller is responsible for extracting the url
     and expiry — we never cache the result here because the signed URL expires.
 
-    Anonymous access notes (YouTube, 2026-ish):
-      * Every modern yt-dlp client (web, web_music, tv_simply, mweb) now
-        requires a GVS PO Token to get playable audio formats — without one
-        YouTube only serves image/thumbnail entries, which the format selector
-        then rejects. The baseline anonymous path therefore requires a PO
-        token sidecar that signs each request. We integrate with
-        `bgutil-ytdlp-pot-provider` (ships in the upstream MA addon repo as
-        "YouTube Music PO Token Generator"); if the user hasn't configured
-        one we fall back to tv_simply + mweb anyway, which lets `yt-dlp`
-        surface the real "PO required" error to them clearly.
-      * YouTube signs stream URLs with a JS ``n`` and signature challenge;
-        yt-dlp needs a JS runtime (deno) available on PATH to solve them.
-        Deno is baked into the add-on image, but the EJS challenge-solver
-        feature has to be enabled explicitly in ``ydl_opts``.
+    Anonymous access requirements:
+      * YouTube Music requires a PO Token for playback through yt-dlp's current
+        anonymous clients; without one, the format list has no playable entries.
+        Mixtape integrates with ``bgutil-ytdlp-pot-provider``, shipped as the
+        "YouTube Music PO Token Generator" addon in the official Music Assistant
+        add-ons repository. If no PO Token server is configured, we still try
+        the extraction so yt-dlp can surface the clear "PO Token required"
+        error to the user.
+      * YouTube stream URLs include JavaScript-computed parameters that yt-dlp's
+        EJS solver (``remote_components: {"ejs:github"}``) produces at runtime
+        via a JavaScript runtime (deno) on PATH.
     """
 
     cascade = _CLIENT_CASCADE_WITH_PO if po_token_server_url else _CLIENT_CASCADE_NO_PO
-    # When the background probe found a currently-working client, put it at
-    # the head so yt-dlp's format merge gives it a shot before the hardcoded
-    # cascade — important when the probe discovered a new client (e.g. the
-    # next ios_producer-equivalent) that outranks our hardcoded preferences.
+    # When the background probe found a working client, put it at the head
+    # so yt-dlp's format merge gives it a shot before the hardcoded cascade.
+    # This lets a newly-added yt-dlp client take over automatically without a
+    # code change.
     ordered = (prefer_client, *cascade) if prefer_client else cascade
     clients: list[str] = []
     for c in ordered:
@@ -399,11 +395,9 @@ async def stream_in_chunks(
 ) -> AsyncGenerator[bytes]:
     """Yield the audio bytes of ``video_id`` with bounded ``Range`` requests.
 
-    Googlevideo's CDN has been toggling whether open-ended ``Range: bytes=N-``
-    gets a 206 or a 403 (see 2026-11-01 and 2026-11-26 incidents in
-    :pypattern:`pot_version_drift_symptoms`). Bounded ranges of the form
-    ``bytes=START-END`` have kept returning 206 across both breaks, so we do
-    the paging ourselves rather than hand the URL to ffmpeg and hope.
+    Bounded ``Range: bytes=START-END`` requests are more reliable than the
+    open-ended ``Range: bytes=N-`` request ffmpeg sends by default, so we do
+    the paging ourselves rather than hand the whole URL to ffmpeg.
 
     On a 403 (or URL expiry) mid-stream, we re-extract with the next client in
     :data:`_CLIENT_CASCADE_WITH_PO` / :data:`_CLIENT_CASCADE_NO_PO` and resume
@@ -454,7 +448,8 @@ async def stream_in_chunks(
         try:
             async with http_session.get(url, headers=headers) as resp:
                 if resp.status == 403:
-                    # one of the CDN's "URL still signed, but not for you" cases.
+                    # CDN returned 403 for this URL — usually a client/URL
+                    # compatibility issue that the next cascade entry resolves.
                     # Re-extract with the next client and resume from this offset.
                     failing_tag = picked_client_of(current_fmt)
                     _exclude(failing_tag)
@@ -524,11 +519,11 @@ async def stream_in_chunks(
             return
 
 
-# A well-known public video used solely to probe which player_clients still
-# yield a playable audio format against googlevideo's current CDN rules.
-# Any evergreen, publicly listed music video works; this one is stable across
-# regions and has existed for over a decade. The provider only hits it from
-# the background probe, never from user-facing playback.
+# A well-known public music video used by the background probe to check
+# which yt-dlp player_clients return a playable audio format. Any evergreen,
+# publicly listed music video works; this one is stable across regions and
+# has existed for over a decade. The provider only hits it from the
+# background probe, never from user-facing playback.
 _PROBE_VIDEO_ID = "dQw4w9WgXcQ"
 
 

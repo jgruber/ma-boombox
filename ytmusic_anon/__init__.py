@@ -122,8 +122,8 @@ class YTMusicAnonymous(MusicProvider):
     _client_probe_task: asyncio.Task[None] | None = None
     _ytdlp_updater_task: asyncio.Task[None] | None = None
 
-    # How often to re-probe for a working player_client. Short enough to notice
-    # a CDN change within a day without being chatty with googlevideo.
+    # How often to re-probe for a working player_client. Four probes per day
+    # is enough to pick up a newly-added client without extra load on the API.
     _CLIENT_PROBE_INTERVAL_S = 6 * 60 * 60
     # Daily yt-dlp PyPI check; the probe already catches a stale client within
     # 6h so daily is fine for the heavier upgrade+restart path.
@@ -220,13 +220,12 @@ class YTMusicAnonymous(MusicProvider):
                 required=False,
                 label="Auto-update yt-dlp daily",
                 description=(
-                    "Check PyPI once a day and upgrade yt-dlp to the latest stable "
-                    "release when no player is active. Google rotates YouTube's "
-                    "anti-abuse client fingerprints every few weeks and yt-dlp's "
-                    "fix lands shortly after — this closes the gap without a "
-                    "manual pin bump. Turn off if you ever need to pin to the "
-                    "currently-installed version (e.g. to work around a bad "
-                    "release while yt-dlp lands a follow-up)."
+                    "Check PyPI once a day and upgrade yt-dlp to the latest "
+                    "stable release when no player is active. YouTube Music's "
+                    "client interface evolves on a regular cadence and yt-dlp "
+                    "ships updates to keep up, so staying on the latest release "
+                    "keeps playback reliable. Turn off if you need to pin to "
+                    "the currently-installed version."
                 ),
             ),
         )
@@ -474,10 +473,11 @@ class YTMusicAnonymous(MusicProvider):
     async def loaded_in_mass(self) -> None:
         """Start the background ``player_client`` probe once MA finishes loading us.
 
-        The probe discovers which of yt-dlp's ``INNERTUBE_CLIENTS`` is currently
-        accepted by googlevideo's CDN for a plain open-ended Range GET. We seed
-        :attr:`_preferred_client` with it so the first user playback already uses
-        a working client. Re-runs every :data:`_CLIENT_PROBE_INTERVAL_S` seconds.
+        The probe walks yt-dlp's ``INNERTUBE_CLIENTS`` list and picks the first
+        one that returns a playable audio stream for a known public video. We
+        seed :attr:`_preferred_client` with it so the first user playback
+        starts on a known-working client. Re-runs every
+        :data:`_CLIENT_PROBE_INTERVAL_S` seconds.
         """
 
         async def _probe_loop() -> None:
@@ -647,10 +647,11 @@ class YTMusicAnonymous(MusicProvider):
     async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
         """Resolve the bestaudio format for the given videoId.
 
-        Returns a ``StreamType.CUSTOM`` StreamDetails — ``get_audio_stream`` paginates
-        the resolved URL with bounded ``Range`` requests so googlevideo's CDN quirks
-        (open-ended-Range 403s, URL expiry, mid-stream client lockouts) are handled
-        in-provider instead of ending the queue item.
+        Returns a ``StreamType.CUSTOM`` StreamDetails — ``get_audio_stream``
+        paginates the resolved URL with bounded ``Range`` requests. Doing the
+        paging in-provider lets us handle URL expiry and transient CDN errors
+        mid-stream (by re-extracting with the next client in the cascade and
+        resuming at the same byte offset) instead of ending the queue item.
         """
         fmt = await extract_stream_format(
             item_id,

@@ -25,8 +25,10 @@ CONF_YTDLP_AUTO_UPDATE = "ytdlp_auto_update"
 # default; empty value disables PO entirely and we fall back to tv_simply/mweb.
 DEFAULT_PO_TOKEN_SERVER_URL = "http://127.0.0.1:4416"
 
-# yt-dlp format selectors keyed by the config value. "best" matches what the real provider
-# uses; "medium"/"low" let users cap bandwidth without needing to think in format ids.
+# yt-dlp format selectors keyed by the audio-quality config value. "best" asks
+# for the highest-quality audio-only format the extraction returns; "medium"
+# and "low" let users cap bandwidth without needing to think in yt-dlp format
+# selectors directly.
 QUALITY_FORMAT_SELECTORS = {
     "best": "m4a/bestaudio",
     "medium": "bestaudio[abr<=128]/m4a",
