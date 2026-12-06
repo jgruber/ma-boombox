@@ -15,7 +15,8 @@ without a subscription.
   favorites live in Music Assistant's own library layer.
 - **Streaming via yt-dlp.** Playback URLs are resolved on demand by
   [yt-dlp](https://github.com/yt-dlp/yt-dlp), which Boombox pins as a requirement and keeps
-  on the latest stable release so it tracks any changes to YouTube's public web client contracts.
+  on the latest stable release. yt-dlp ships updates on a regular cadence; staying current
+  keeps playback reliable.
 
 ## What Boombox is not
 
