@@ -9,7 +9,7 @@
     "yt-dlp>=2026.11.23",
     "bgutil-ytdlp-pot-provider>=2.0,<3"
   ],
-  "documentation": "https://github.com/jgruber/music-assistant-boombox-mixtape-sources",
+  "documentation": "https://github.com/jgruber/ma-boombox",
   "stage": "alpha",
   "multi_instance": false,
   "icon": "boombox"
