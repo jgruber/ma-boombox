@@ -153,7 +153,19 @@ class YTMusicAnonymous(MusicProvider):
     def po_token_server_url(self) -> str:
         # Empty string disables the PO-token path; coerce None/"" to None for the helper.
         value = (self.config.get_value(CONF_PO_TOKEN_SERVER_URL) or "").strip()
-        return value or ""
+        if not value:
+            return ""
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https"):
+            self.logger.warning(
+                "PO Token server URL has unsupported scheme %r; ignoring",
+                parsed.scheme,
+            )
+            return ""
+        if not parsed.netloc:
+            self.logger.warning("PO Token server URL has no host; ignoring")
+            return ""
+        return value
 
     @property
     def ytdlp_auto_update(self) -> bool:
@@ -322,12 +334,16 @@ class YTMusicAnonymous(MusicProvider):
         out: list[BrowseFolder] = []
         for group, items in categories.items():
             for item in items:
+                params = item.get("params") or ""
+                title = item.get("title") or ""
+                if not params and not title:
+                    continue
                 out.append(
                     BrowseFolder(
-                        item_id=item.get("params", item.get("title", "")),
+                        item_id=params or title,
                         provider=self.instance_id,
-                        name=f"{group}: {item.get('title', '')}",
-                        path=f"{prefix}mood_{item.get('params', '')}",
+                        name=f"{group}: {title}",
+                        path=f"{prefix}mood_{params}",
                     )
                 )
         return out
@@ -558,11 +574,8 @@ class YTMusicAnonymous(MusicProvider):
             ) as resp:
                 if 200 <= resp.status < 300:
                     return True
-                body = (await resp.text())[:500]
                 self.logger.warning(
-                    "Supervisor restart request returned HTTP %s: %s",
-                    resp.status,
-                    body,
+                    "Supervisor restart request returned HTTP %s", resp.status
                 )
                 return False
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
@@ -571,10 +584,15 @@ class YTMusicAnonymous(MusicProvider):
 
     def _run_uv_upgrade(self) -> tuple[bool, str]:
         """Blocking ``uv pip install --upgrade yt-dlp``. Returns (ok, output)."""
-        # Match the installer plugin's resolution of uv — the same venv ships it.
-        uv = "/app/venv/bin/uv"
-        if not os.path.exists(uv):
-            return False, f"uv not found at {uv}"
+        # Prefer the uv binary next to the current Python interpreter (the
+        # add-on layout bakes it there); fall back to the system PATH so
+        # non-addon installs (devcontainer, bare venv) still work.
+        import shutil
+
+        venv_uv = os.path.join(os.path.dirname(sys.executable), "uv")
+        uv = venv_uv if os.path.exists(venv_uv) else shutil.which("uv")
+        if not uv:
+            return False, "uv not found on PATH or alongside the Python interpreter"
         try:
             result = subprocess.run(  # noqa: S603 — fixed arg list, no shell
                 [uv, "pip", "install", "--upgrade", "--python", sys.executable, "yt-dlp"],

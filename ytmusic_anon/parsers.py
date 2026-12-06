@@ -214,6 +214,11 @@ def parse_track(
     if not video_id:
         raise ValueError("Track has no videoId")
 
+    disc_raw = track_obj.get("disc_number") or track_obj.get("discNumber") or 1
+    try:
+        disc_num = int(disc_raw)
+    except (TypeError, ValueError):
+        disc_num = 1
     track = Track(
         item_id=str(video_id),
         provider=instance_id,
@@ -228,7 +233,7 @@ def parse_track(
                 audio_format=AudioFormat(content_type=ContentType.M4A),
             )
         },
-        disc_number=1,
+        disc_number=disc_num,
         track_number=int(track_obj.get("trackNumber") or track_number or 0),
     )
     if artists := track_obj.get("artists"):

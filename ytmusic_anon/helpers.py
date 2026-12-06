@@ -126,11 +126,20 @@ async def ytm_get_track(prov_track_id: str, language: str) -> dict[str, Any] | N
         if "videoDetails" not in song:
             return None
         details = song["videoDetails"]
+        video_id = details.get("videoId")
+        title = details.get("title")
+        if not video_id or not title:
+            return None
+        channel_id = details.get("channelId")
+        author = details.get("author")
+        artists: list[dict[str, Any]] = (
+            [{"channelId": channel_id, "name": author}] if channel_id and author else []
+        )
         track: dict[str, Any] = {
-            "videoId": details["videoId"],
-            "title": details["title"],
+            "videoId": video_id,
+            "title": title,
             "duration": details.get("lengthSeconds"),
-            "artists": [{"channelId": details["channelId"], "name": details["author"]}],
+            "artists": artists,
             "isAvailable": song.get("playabilityStatus", {}).get("status") == "OK",
         }
         thumbs: list[dict[str, Any]] = []
@@ -437,7 +446,15 @@ async def stream_in_chunks(
         # filters its cascade against. The URL's c= tag is the InnerTube
         # client-name (upper case, different spelling), not the yt-dlp key.
         key = ytdlp_client_for_url_tag(url_tag)
-        excluded.add(key or url_tag)
+        if key is None:
+            # Can't map the URL tag back to a yt-dlp client key; the cascade
+            # can't reliably skip the failing client, and retrying would loop
+            # on the same URL forever. Fail the stream cleanly instead.
+            raise RuntimeError(
+                f"googlevideo URL for {video_id} carries unknown client tag "
+                f"{url_tag!r}; cannot continue cascade"
+            )
+        excluded.add(key)
 
     # First chunk also tells us the total size via Content-Range, which lets
     # us tell EOF from "connection dropped mid-chunk".
@@ -447,6 +464,10 @@ async def stream_in_chunks(
         headers = {"Range": f"bytes={offset}-{end}"}
         try:
             async with http_session.get(url, headers=headers) as resp:
+                if resp.status == 416:
+                    # Range request is past end of file — we've consumed the
+                    # whole track and the server has nothing more to give.
+                    return
                 if resp.status == 403:
                     # CDN returned 403 for this URL — usually a client/URL
                     # compatibility issue that the next cascade entry resolves.
@@ -472,13 +493,16 @@ async def stream_in_chunks(
                     continue
                 resp.raise_for_status()
                 if total is None:
-                    # Content-Range: bytes 0-1048575/3105990
+                    # Content-Range: bytes 0-1048575/3105990 — or the server
+                    # may return "*" as the total size when unknown.
                     cr = resp.headers.get("Content-Range", "")
                     if "/" in cr:
-                        try:
-                            total = int(cr.rsplit("/", 1)[1])
-                        except ValueError:
-                            total = None
+                        size_part = cr.rsplit("/", 1)[1].strip()
+                        if size_part and size_part != "*":
+                            try:
+                                total = int(size_part)
+                            except ValueError:
+                                total = None
                 # Successful response after a cascade: the client we just got
                 # bytes from is the one the provider should prefer next time.
                 if did_cascade and not change_reported and on_client_change is not None:
@@ -493,9 +517,16 @@ async def stream_in_chunks(
                                 winner_key,
                             )
                         change_reported = True
+                chunk_bytes = 0
                 async for chunk in resp.content.iter_chunked(64 * 1024):
                     yield chunk
                     offset += len(chunk)
+                    chunk_bytes += len(chunk)
+                # If the server delivered fewer bytes than we asked for, the
+                # track is fully consumed — cover the case where the total is
+                # unknown (Content-Range used "*").
+                if chunk_bytes < _STREAM_CHUNK_BYTES:
+                    return
         except aiohttp.ClientError as err:
             # Network wobble inside a chunk: re-request the same range with a
             # fresh URL, since the CDN may also have rotated edge servers.
