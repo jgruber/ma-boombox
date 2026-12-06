@@ -7,6 +7,15 @@ No cookies, no OAuth, no Premium.
 
 Library sync is intentionally not implemented — anonymous access has no concept of
 "my library". Users keep their favorites in Music Assistant's own library layer.
+
+Audio quality is whatever YouTube hands to an anonymous visitor — in practice
+an m4a (AAC) format at roughly 128 kbps VBR, which YouTube itself labels as
+its "medium" tier. The higher tiers (m4a 256 kbps, opus 320 kbps) are gated
+behind an authenticated Premium session and are not reachable from here. This
+provider does not try to reach them: it uses the same formats any logged-out
+browser session is served, which is why it is a legitimate consumer of the
+anonymous web catalog rather than a workaround for YouTube's subscription
+tiers.
 """
 
 from __future__ import annotations
@@ -701,9 +710,14 @@ class YTMusicAnonymous(MusicProvider):
             audio_format=audio_format,
             media_type=MediaType.TRACK,
             stream_type=StreamType.CUSTOM,
-            # Seek is approximate (CBR extrapolation from ``abr``); good enough for
-            # m4a/aac 140 which is near-CBR. ``get_audio_stream`` honors the seek.
-            can_seek=True,
+            # Byte-seeking into YouTube's m4a is unsafe: the mdat atom has no
+            # self-synchronising headers, so a Range request past the moov
+            # atom lands FFmpeg mid-container and it misreads the payload as
+            # an mpeg4 video stream. Tell MA we can't do the seek ourselves;
+            # it still exposes the seek UI (``allow_seek``) and applies the
+            # time offset via ``ffmpeg -ss`` against the full-from-byte-0
+            # stream we serve, which IS container-aware.
+            can_seek=False,
             allow_seek=True,
             expiration=expiration,
             # YouTube paces delivery to real-time; mark the stream so MA doesn't
