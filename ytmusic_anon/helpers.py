@@ -229,34 +229,6 @@ def _get_yt_dlp() -> Any:
     return _YT_DLP_MOD
 
 
-def installed_ytdlp_version() -> str:
-    """Return the version of the currently-loaded yt-dlp, or ``""`` if not importable."""
-    try:
-        return str(_get_yt_dlp().version.__version__)
-    except Exception:  # noqa: BLE001 — a broken yt-dlp install is the exact case the updater fixes
-        return ""
-
-
-async def pypi_latest_version(http_session: aiohttp.ClientSession, project: str) -> str | None:
-    """
-    Return the latest release version of a PyPI project, or ``None`` on error.
-
-    One small GET to the PyPI JSON API. The response is ~50 KiB and PyPI serves
-    it with a sensible cache header, so even a daily call is near-free. Called
-    only from the yt-dlp updater's idle loop.
-    """
-    try:
-        async with http_session.get(
-            f"https://pypi.org/pypi/{project}/json", timeout=aiohttp.ClientTimeout(total=15)
-        ) as resp:
-            resp.raise_for_status()
-            data = await resp.json()
-    except TimeoutError, aiohttp.ClientError, ValueError:
-        return None
-    version = data.get("info", {}).get("version")
-    return str(version) if version else None
-
-
 # Preference order for yt-dlp's player_client when resolving a stream URL.
 # yt-dlp merges each listed client's format list, then the quality selector
 # picks a format. The entries here are ordered by how well their format URLs
@@ -287,17 +259,13 @@ async def extract_stream_format(  # noqa: PLR0913,PLR0917  each arg controls a d
     audio_channels, audio_ext, ...). Caller is responsible for extracting the url
     and expiry — we never cache the result here because the signed URL expires.
 
-    Anonymous access requirements:
-      * YouTube Music requires a PO Token for playback through yt-dlp's current
-        anonymous clients; without one, the format list has no playable entries.
-        Mixtape integrates with ``bgutil-ytdlp-pot-provider``, shipped as the
-        "YouTube Music PO Token Generator" addon in the official Music Assistant
-        add-ons repository. If no PO Token server is configured, we still try
-        the extraction so yt-dlp can surface the clear "PO Token required"
-        error to the user.
-      * YouTube stream URLs include JavaScript-computed parameters that yt-dlp's
-        EJS solver (``remote_components: {"ejs:github"}``) produces at runtime
-        via a JavaScript runtime (deno) on PATH.
+    Anonymous access requires a PO Token for playback through yt-dlp's current
+    anonymous clients; without one, the format list has no playable entries.
+    Boombox integrates with ``bgutil-ytdlp-pot-provider``, shipped as the
+    "YouTube Music PO Token Generator" addon in the official Music Assistant
+    add-ons repository. If no PO Token server is configured, we still try
+    the extraction so yt-dlp can surface the clear "PO Token required"
+    error to the user.
     """
     cascade = _CLIENT_CASCADE_WITH_PO if po_token_server_url else _CLIENT_CASCADE_NO_PO
     # When the background probe found a working client, put it at the head
@@ -331,12 +299,6 @@ async def extract_stream_format(  # noqa: PLR0913,PLR0917  each arg controls a d
             "quiet": not verbose,
             "verbose": verbose,
             "extractor_args": extractor_args,
-            # Opt-in to yt-dlp's EJS challenge solver. The option is called
-            # `remote_components` and takes a set of ``<component>:<source>``
-            # strings. "ejs:github" fetches the solver from yt-dlp-ejs on
-            # first use (cached under the venv), then runs it under our baked
-            # deno for YouTube's n/signature challenges.
-            "remote_components": {"ejs:github"},
         }
         url = f"{YT_DOMAIN}/watch?v={video_id}"
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -630,7 +592,6 @@ async def discover_working_client(  # noqa: C901  single probe routine that walk
                             else {}
                         ),
                     },
-                    "remote_components": {"ejs:github"},
                 }
             ) as ydl:
                 info = ydl.extract_info(f"{YT_DOMAIN}/watch?v={_PROBE_VIDEO_ID}", download=False)
