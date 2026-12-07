@@ -1,0 +1,210 @@
+name: yt-dlp pin
+
+# Moves the yt-dlp requirement in the manifest to the newest release of yt-dlp on PyPI once that
+# release installs cleanly and the tests pass against it. Runs daily, or by hand under Actions.
+# A move that fails its checks opens an issue, which the next move closes. Each passing move
+# tags a new patch release so catalog users pick up the fresh yt-dlp within a day.
+
+on:
+  schedule:
+    - cron: "17 06 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release of yt-dlp to move to, such as 2026.12.07. Empty means PyPI's latest.
+        required: false
+        type: string
+
+permissions: {}
+
+# a newer release replaces one that still waits; a running move finishes first
+concurrency:
+  group: ytdlp-pin
+  cancel-in-progress: false
+
+env:
+  ISSUE_TITLE: yt-dlp bump failed its checks
+  MANIFEST: ytmusic_anon/manifest.json
+
+jobs:
+  # runs the code of the new yt-dlp through the test suite, so it can change nothing
+  check:
+    name: Check the provider on the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      move: ${{ steps.release.outputs.move }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      # the branch as it is now, with the pin an earlier run may just have moved
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Check that the release is newer than the pin
+        id: release
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          if [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+          else
+            version=$(curl -sfL https://pypi.org/pypi/yt-dlp/json | python3 -c \
+              "import json,sys; print(json.load(sys.stdin)['info']['version'])")
+          fi
+          if ! [[ "$version" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}(\.[0-9]+)?$ ]]; then
+            echo "::error::'$version' is not a release of yt-dlp, such as 2026.12.07"
+            exit 1
+          fi
+          pin=$(python3 -c "
+          import json, re
+          for r in json.load(open('$MANIFEST'))['requirements']:
+              if re.match(r'^yt-dlp(==|>=|<=|<|>|~=|$)', r):
+                  print(r); break")
+          target="yt-dlp==$version"
+          echo "latest=$version, pin=$pin, target=$target"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$pin" != "$target" ]; then
+            echo "move=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: steps.release.outputs.move == 'true'
+      - name: Move the pin
+        if: steps.release.outputs.move == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          version = os.environ["VERSION"]
+          path = pathlib.Path(os.environ["MANIFEST"])
+          data = json.loads(path.read_text())
+          pattern = re.compile(r'^yt-dlp(==|>=|<=|<|>|~=|$)')
+          data["requirements"] = [
+              f"yt-dlp=={version}" if pattern.match(r) else r
+              for r in data["requirements"]
+          ]
+          path.write_text(json.dumps(data, indent=2) + "\n")
+          PY
+      # handed over before the new requirements run any code; the push still waits for the checks
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.release.outputs.move == 'true'
+        with:
+          name: ytdlp-pin
+          path: ${{ env.MANIFEST }}
+          retention-days: 1
+      - name: Check the provider against the new yt-dlp
+        if: steps.release.outputs.move == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -eu
+          uv sync --locked
+          uv pip install "yt-dlp==$VERSION"
+          uv run python -c "import yt_dlp; print('yt-dlp', yt_dlp.version.__version__)"
+          uv run pytest
+
+  push:
+    name: Push the move
+    needs: check
+    if: needs.check.outputs.move == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      # the commit that was checked; a branch that moved meanwhile refuses the push
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ytdlp-pin
+          path: ${{ runner.temp }}/checked
+      - name: Take the checked move
+        env:
+          CHECKED: ${{ runner.temp }}/checked
+        run: |
+          set -eu
+          cp "$CHECKED/$MANIFEST" "$MANIFEST"
+          if [ "$(git status --porcelain)" != " M $MANIFEST" ]; then
+            git status --porcelain
+            echo "::error::The move changes more than $MANIFEST"
+            exit 1
+          fi
+      - name: Compute next patch tag
+        id: tag
+        run: |
+          set -eu
+          last=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          next=$(python3 -c "
+          parts = '$last'.lstrip('v').split('.')
+          parts[-1] = str(int(parts[-1]) + 1)
+          print('v' + '.'.join(parts))")
+          echo "last=$last next=$next"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+      - name: Push the move, the tag and the release
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          NEXT: ${{ steps.tag.outputs.next }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(ytdlp): pin yt-dlp to $VERSION"
+          git tag -a "$NEXT" -m "Pin yt-dlp to $VERSION"
+          remote="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git push "$remote" "HEAD:$BRANCH"
+          git push "$remote" "$NEXT"
+          gh release create "$NEXT" --repo "$GITHUB_REPOSITORY" \
+            --title "$NEXT" \
+            --notes "Pins yt-dlp to $VERSION. No code change; the daily yt-dlp pin workflow moved the requirement in $MANIFEST after the tests passed against the new release."
+      - name: Close the issue of a failed move
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -eu
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --app github-actions \
+            --json number,title --jq '[.[] | select(.title == env.ISSUE_TITLE)][0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" \
+              --comment "yt-dlp $VERSION passes; the pin moved to it."
+          fi
+
+  report:
+    name: Report the failed checks
+    needs: check
+    # also checks that ran out of time
+    if: always() && needs.check.result != 'success' && needs.check.outputs.move == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Report the failed checks in an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -eu
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --app github-actions \
+            --json number,title --jq '[.[] | select(.title == env.ISSUE_TITLE)][0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" \
+              --body "yt-dlp $VERSION fails too: $run"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" \
+              --body "Moving the yt-dlp pin to $VERSION failed its checks: $run. The pin stays where it is; the next release that passes moves it and closes this issue."
+          fi
