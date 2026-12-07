@@ -14,9 +14,9 @@ without a subscription.
 - **Read-only.** No library sync, no favoriting, no playlist editing on YouTube's side. Your
   favorites live in Music Assistant's own library layer.
 - **Streaming via yt-dlp.** Playback URLs are resolved on demand by
-  [yt-dlp](https://github.com/yt-dlp/yt-dlp), which Boombox pins as a requirement and keeps
-  on the latest stable release. yt-dlp ships updates on a regular cadence; staying current
-  keeps playback reliable.
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp), which Boombox pins as a requirement. When the
+  pinned version falls behind YouTube's client changes, a new Boombox release updates the
+  pin.
 
 ## What Boombox is not
 
@@ -63,7 +63,6 @@ Added under **Settings &rarr; Music sources &rarr; Boombox**:
 | **Country** | Two-letter code shaping regional charts and trending (informational; YouTube Music derives the region from the request's IP). |
 | **Audio quality** | Ceiling for the picked audio format. Anonymous access caps around 128 kbps opus/m4a regardless; the lower options exist for metered connections. |
 | **PO Token server URL** | URL of the bgutil-ytdlp-pot-provider server. Default `http://127.0.0.1:4416` works when the PO Token Generator add-on runs alongside Music Assistant with `host_network`. |
-| **Auto-update yt-dlp daily** | When on, Boombox checks PyPI once a day and upgrades `yt-dlp` to the latest stable release during an idle moment, then asks the Supervisor to restart the add-on. Turn off if you ever need to pin to the currently-installed version. |
 
 ## Features
 
@@ -75,8 +74,9 @@ Added under **Settings &rarr; Music sources &rarr; Boombox**:
 ## Caveats
 
 - YouTube Music ships new client versions regularly and occasionally changes how its public
-  web client signs stream URLs. When that happens, keeping `yt-dlp` current is the fix. The
-  **Auto-update yt-dlp daily** option automates that; manual `yt-dlp` upgrades also work.
+  web client signs stream URLs. When that happens, a Boombox release bumping the pinned
+  `yt-dlp` version is the fix; a manual `yt-dlp` upgrade in the add-on's environment also
+  works as a stopgap.
 - YouTube terms of service govern access to music.youtube.com. Boombox does what a browser
   does, with the same limits; what you choose to use it for is your own decision.
 
