@@ -23,22 +23,23 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import suppress
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
 import aiohttp
-from music_assistant_models.player import PlaybackState
-
 from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
 from music_assistant_models.enums import (
     ConfigEntryType,
     ContentType,
     MediaType,
+    PlaybackState,
     ProviderFeature,
     StreamType,
 )
@@ -144,24 +145,29 @@ class YTMusicAnonymous(MusicProvider):
 
     @property
     def is_streaming_provider(self) -> bool:
+        """Boombox streams from YouTube, not from the local filesystem."""
         return True
 
     @property
     def language(self) -> str:
+        """Two-letter language code sent to the YouTube Music catalog."""
         return str(self.config.get_value(CONF_LANGUAGE) or "en")
 
     @property
     def country(self) -> str:
+        """Two-letter country code shaping regional catalog results."""
         return str(self.config.get_value(CONF_COUNTRY) or "US")
 
     @property
     def quality(self) -> str:
+        """Configured yt-dlp format-selector preset (``best``, ``medium``, ``low``)."""
         return str(self.config.get_value(CONF_AUDIO_QUALITY) or "best")
 
     @property
     def po_token_server_url(self) -> str:
+        """Validated PO Token sidecar URL, or ``""`` if disabled / misconfigured."""
         # Empty string disables the PO-token path; coerce None/"" to None for the helper.
-        value = (self.config.get_value(CONF_PO_TOKEN_SERVER_URL) or "").strip()
+        value = str(self.config.get_value(CONF_PO_TOKEN_SERVER_URL) or "").strip()
         if not value:
             return ""
         parsed = urlparse(value)
@@ -178,9 +184,11 @@ class YTMusicAnonymous(MusicProvider):
 
     @property
     def ytdlp_auto_update(self) -> bool:
+        """Whether the daily yt-dlp auto-upgrade task is enabled."""
         return bool(self.config.get_value(CONF_YTDLP_AUTO_UPDATE))
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
+        """Return the provider's configurable options for the MA settings UI."""
         return (
             ConfigEntry(
                 key=CONF_LANGUAGE,
@@ -227,8 +235,8 @@ class YTMusicAnonymous(MusicProvider):
                 required=False,
                 description=(
                     "URL of a bgutil-ytdlp-pot-provider server. The upstream Music "
-                    "Assistant addon repo ships one as \"YouTube Music PO Token "
-                    "Generator\"; install and start it, then leave this at the "
+                    'Assistant addon repo ships one as "YouTube Music PO Token '
+                    'Generator"; install and start it, then leave this at the '
                     "default (both add-ons share host_network). Without a PO token "
                     "server, YouTube only returns image-only formats for most "
                     "tracks and playback will fail."
@@ -256,6 +264,7 @@ class YTMusicAnonymous(MusicProvider):
     async def search(
         self, search_query: str, media_types: list[MediaType], limit: int = 5
     ) -> SearchResults:
+        """Search YouTube Music for ``search_query`` across the requested media types."""
         results = SearchResults()
         # ytmusicapi only accepts a single filter per call; search once per type we care about.
         filter_map: dict[MediaType, YTMSearchFilter] = {
@@ -286,7 +295,7 @@ class YTMusicAnonymous(MusicProvider):
                     elif rtype == "playlist" and mt == MediaType.PLAYLIST:
                         parsed_playlists.append(parse_playlist(self.instance_id, self.domain, item))
                 except ValueError as err:
-                    self.logger.debug("Skipping unparseable %s result: %s", rtype, err)
+                    self.logger.debug("Skipping unparsable %s result: %s", rtype, err)
 
         results.artists = parsed_artists
         results.albums = parsed_albums
@@ -298,7 +307,7 @@ class YTMusicAnonymous(MusicProvider):
         """Browse into the home feed sections and mood categories."""
         # path shape: "<domain>://" (root) | "<domain>://home" | "<domain>://moods"
         prefix = f"{self.instance_id}://"
-        sub = path[len(prefix):] if path.startswith(prefix) else ""
+        sub = path[len(prefix) :] if path.startswith(prefix) else ""
 
         if sub in ("", "/"):
             return [
@@ -360,6 +369,7 @@ class YTMusicAnonymous(MusicProvider):
     # ---------- recommendations ----------
 
     async def get_recommendations(self) -> list[RecommendationFolder]:
+        """Return the top-level section titles of the anonymous YouTube Music home."""
         # Row descriptors only; items fetched on demand via get_recommendation_items.
         home = await ytm_get_home(self.language, limit=1)
         folders: list[RecommendationFolder] = []
@@ -380,9 +390,10 @@ class YTMusicAnonymous(MusicProvider):
     async def get_recommendation_items(
         self, item_id: str
     ) -> UniqueList[MediaItemType | ItemMapping | BrowseFolder]:
+        """Return the items of a specific home section (identified by ``item_id``)."""
         home = await ytm_get_home(self.language, limit=5)
         prefix = f"{self.instance_id}_"
-        wanted_title = item_id[len(prefix):] if item_id.startswith(prefix) else item_id
+        wanted_title = item_id.removeprefix(prefix)
         for section in home:
             if section.get("title") != wanted_title:
                 continue
@@ -390,16 +401,14 @@ class YTMusicAnonymous(MusicProvider):
         return UniqueList()
 
     def _parse_home_section_items(
-        self, section: dict
+        self, section: dict[str, Any]
     ) -> list[MediaItemType | ItemMapping | BrowseFolder]:
         out: list[MediaItemType | ItemMapping | BrowseFolder] = []
         for item in section.get("contents", []):
             try:
                 if item.get("videoId"):
                     out.append(parse_track(self.instance_id, self.domain, item))
-                elif item.get("playlistId") or (
-                    item.get("resultType") == "playlist"
-                ):
+                elif item.get("playlistId") or (item.get("resultType") == "playlist"):
                     out.append(parse_playlist(self.instance_id, self.domain, item))
                 elif item.get("browseId") and item.get("type") in ("Album", "Single", "EP"):
                     out.append(parse_album(self.instance_id, self.domain, item))
@@ -412,10 +421,12 @@ class YTMusicAnonymous(MusicProvider):
     # ---------- item lookups ----------
 
     async def get_artist(self, prov_artist_id: str) -> Artist:
+        """Return the artist at ``prov_artist_id`` (YouTube channel id)."""
         raw = await ytm_get_artist(prov_artist_id, self.language)
         return parse_artist(self.instance_id, self.domain, raw)
 
     async def get_artist_albums(self, prov_artist_id: str) -> list[Album]:
+        """Return every album the artist page lists for ``prov_artist_id``."""
         raw = await ytm_get_artist_albums(prov_artist_id, self.language)
         out: list[Album] = []
         for album_obj in raw:
@@ -426,6 +437,7 @@ class YTMusicAnonymous(MusicProvider):
         return out
 
     async def get_artist_toptracks(self, prov_artist_id: str) -> list[Track]:
+        """Return the top tracks section of the artist page at ``prov_artist_id``."""
         raw = await ytm_get_artist(prov_artist_id, self.language)
         songs = (raw.get("songs") or {}).get("results") or []
         out: list[Track] = []
@@ -437,10 +449,12 @@ class YTMusicAnonymous(MusicProvider):
         return out
 
     async def get_album(self, prov_album_id: str) -> Album:
+        """Return the album at ``prov_album_id`` (YouTube Music browse id)."""
         raw = await ytm_get_album(prov_album_id, self.language)
         return parse_album(self.instance_id, self.domain, raw, album_id=prov_album_id)
 
     async def get_album_tracks(self, prov_album_id: str) -> list[Track]:
+        """Return every track on the album at ``prov_album_id`` in play order."""
         raw = await ytm_get_album(prov_album_id, self.language)
         out: list[Track] = []
         for i, track_obj in enumerate(raw.get("tracks") or [], start=1):
@@ -451,16 +465,19 @@ class YTMusicAnonymous(MusicProvider):
         return out
 
     async def get_track(self, prov_track_id: str) -> Track:
+        """Return the track at ``prov_track_id`` (YouTube videoId)."""
         raw = await ytm_get_track(prov_track_id, self.language)
         if raw is None:
             raise MediaNotFoundError(f"Track {prov_track_id} not found on YouTube Music")
         return parse_track(self.instance_id, self.domain, raw)
 
     async def get_playlist(self, prov_playlist_id: str) -> Playlist:
+        """Return the playlist at ``prov_playlist_id`` (without tracks)."""
         raw = await ytm_get_playlist(prov_playlist_id, self.language, limit=0)
         return parse_playlist(self.instance_id, self.domain, raw)
 
     async def get_playlist_tracks(self, prov_playlist_id: str, page: int = 0) -> list[Track]:
+        """Return every track on playlist ``prov_playlist_id`` (single-page listing)."""
         # ytmusicapi has no page concept — fetch everything on page 0, nothing on later pages.
         if page > 0:
             return []
@@ -476,6 +493,7 @@ class YTMusicAnonymous(MusicProvider):
         return out
 
     async def get_similar_tracks(self, prov_track_id: str, limit: int = 25) -> list[Track]:
+        """Return up to ``limit`` tracks similar to the seed ``prov_track_id``."""
         raw = await ytm_get_watch_playlist(prov_track_id, self.language, limit=limit)
         tracks_raw = raw.get("tracks") or []
         out: list[Track] = []
@@ -496,7 +514,8 @@ class YTMusicAnonymous(MusicProvider):
     # ---------- lifecycle ----------
 
     async def loaded_in_mass(self) -> None:
-        """Start the background ``player_client`` probe once MA finishes loading us.
+        """
+        Start the background ``player_client`` probe once MA finishes loading us.
 
         The probe walks yt-dlp's ``INNERTUBE_CLIENTS`` list and picks the first
         one that returns a playable audio stream for a known public video. We
@@ -517,8 +536,10 @@ class YTMusicAnonymous(MusicProvider):
                         self._preferred_client = picked
                 except asyncio.CancelledError:
                     raise
-                except Exception:  # noqa: BLE001 — a probe failure must never kill the provider
-                    self.logger.exception("player_client probe failed; keeping the hardcoded cascade")
+                except Exception:
+                    self.logger.exception(
+                        "player_client probe failed; keeping the hardcoded cascade"
+                    )
                 await asyncio.sleep(self._CLIENT_PROBE_INTERVAL_S)
 
         self._client_probe_task = asyncio.create_task(
@@ -529,7 +550,8 @@ class YTMusicAnonymous(MusicProvider):
             name=f"ytmusic_anon.{self.instance_id}.ytdlp_updater",
         )
 
-    async def unload(self, is_removed: bool = False) -> None:
+    async def unload(self, is_removed: bool = False) -> None:  # noqa: FBT001,FBT002  MA framework callback signature
+        """Cancel the background client-probe and yt-dlp-updater tasks on unload."""
         for task in (self._client_probe_task, self._ytdlp_updater_task):
             if task and not task.done():
                 task.cancel()
@@ -539,7 +561,8 @@ class YTMusicAnonymous(MusicProvider):
     # ---------- yt-dlp auto-update ----------
 
     def _any_player_playing(self) -> bool:
-        """Return True if any registered player is in ``PLAYING`` state.
+        """
+        Return True if any registered player is in ``PLAYING`` state.
 
         ``PAUSED`` and ``IDLE`` both count as idle for the updater: a paused
         queue isn't holding open an audio session with us, and a restart
@@ -560,7 +583,8 @@ class YTMusicAnonymous(MusicProvider):
         return False
 
     async def _request_supervisor_restart(self) -> bool:
-        """Ask HA Supervisor to restart this add-on. Returns True on 2xx.
+        """
+        Ask HA Supervisor to restart this add-on. Returns True on 2xx.
 
         The add-on container exposes ``SUPERVISOR_TOKEN`` and reaches the
         Supervisor at ``http://supervisor``. ``addons/self/restart`` is the
@@ -583,11 +607,9 @@ class YTMusicAnonymous(MusicProvider):
             ) as resp:
                 if 200 <= resp.status < 300:
                     return True
-                self.logger.warning(
-                    "Supervisor restart request returned HTTP %s", resp.status
-                )
+                self.logger.warning("Supervisor restart request returned HTTP %s", resp.status)
                 return False
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (TimeoutError, aiohttp.ClientError) as err:
             self.logger.warning("Supervisor restart request failed: %s", err)
             return False
 
@@ -596,10 +618,8 @@ class YTMusicAnonymous(MusicProvider):
         # Prefer the uv binary next to the current Python interpreter (the
         # add-on layout bakes it there); fall back to the system PATH so
         # non-addon installs (devcontainer, bare venv) still work.
-        import shutil
-
-        venv_uv = os.path.join(os.path.dirname(sys.executable), "uv")
-        uv = venv_uv if os.path.exists(venv_uv) else shutil.which("uv")
+        venv_uv = Path(sys.executable).parent / "uv"
+        uv = str(venv_uv) if venv_uv.exists() else shutil.which("uv")
         if not uv:
             return False, "uv not found on PATH or alongside the Python interpreter"
         try:
@@ -617,7 +637,8 @@ class YTMusicAnonymous(MusicProvider):
             return False, "uv pip install timed out after 300s"
 
     async def _ytdlp_updater(self) -> None:
-        """Daily: check PyPI, upgrade yt-dlp when a newer release is out, restart.
+        """
+        Daily: check PyPI, upgrade yt-dlp when a newer release is out, restart.
 
         The restart is gated on idle so a playlist in progress is never
         interrupted. On a day where idle never arrives within the timeout, the
@@ -647,8 +668,7 @@ class YTMusicAnonymous(MusicProvider):
                 )
                 if not await self._wait_until_idle(self._YTDLP_IDLE_TIMEOUT_S):
                     self.logger.info(
-                        "yt-dlp updater: idle window never arrived; will retry "
-                        "on next cycle"
+                        "yt-dlp updater: idle window never arrived; will retry on next cycle"
                     )
                     continue
                 ok, output = await asyncio.to_thread(self._run_uv_upgrade)
@@ -658,21 +678,21 @@ class YTMusicAnonymous(MusicProvider):
                 # yt-dlp is already imported; the new code only takes effect
                 # after the process restarts.
                 self.logger.info(
-                    "yt-dlp upgraded; requesting Supervisor restart to activate "
-                    "the new version"
+                    "yt-dlp upgraded; requesting Supervisor restart to activate the new version"
                 )
                 await self._request_supervisor_restart()
                 # If the restart is honored, the task is cancelled with the
                 # provider; otherwise fall through and try again tomorrow.
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 — updater failures must never kill the provider
+            except Exception:
                 self.logger.exception("yt-dlp updater cycle failed")
 
     # ---------- streaming ----------
 
     async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
-        """Resolve the bestaudio format for the given videoId.
+        """
+        Resolve the bestaudio format for the given videoId.
 
         Returns a ``StreamType.CUSTOM`` StreamDetails — ``get_audio_stream``
         paginates the resolved URL with bounded ``Range`` requests. Doing the
@@ -689,12 +709,11 @@ class YTMusicAnonymous(MusicProvider):
         url = fmt["url"]
 
         expiration = DEFAULT_STREAM_URL_EXPIRATION
-        if parsed := parse_qs(urlparse(url).query):
-            if expire_ts := parsed.get("expire", [None])[0]:
-                try:
-                    expiration = max(60, int(expire_ts) - int(time.time()))
-                except ValueError:
-                    pass
+        if (parsed := parse_qs(urlparse(url).query)) and (
+            expire_ts := parsed.get("expire", [None])[0]
+        ):
+            with suppress(ValueError):
+                expiration = max(60, int(expire_ts) - int(time.time()))
 
         audio_format = AudioFormat(
             content_type=ContentType.try_parse(fmt.get("audio_ext") or "unknown"),
@@ -731,7 +750,8 @@ class YTMusicAnonymous(MusicProvider):
     async def get_audio_stream(
         self, streamdetails: StreamDetails, seek_position: int = 0
     ) -> AsyncGenerator[bytes]:
-        """Yield the audio bytes of a track, with bounded-Range chunking + retry.
+        """
+        Yield the audio bytes of a track, with bounded-Range chunking + retry.
 
         See :func:`.helpers.stream_in_chunks` for the chunking/retry contract.
 
@@ -772,7 +792,8 @@ class YTMusicAnonymous(MusicProvider):
             yield chunk
 
     def _promote_preferred_client(self, client: str) -> None:
-        """Pin ``client`` as the preferred player_client for future playbacks.
+        """
+        Pin ``client`` as the preferred player_client for future playbacks.
 
         Called by :func:`stream_in_chunks` after a mid-track 403 cascade
         succeeds, with the yt-dlp key of the client that recovered the

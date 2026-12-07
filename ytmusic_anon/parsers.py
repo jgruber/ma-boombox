@@ -61,7 +61,9 @@ def parse_thumbnails(
         if not width or not height:
             continue
         ratio = width / height
-        image_type = ImageType.LANDSCAPE if ratio > 2.0 or "maxresdefault" in url else ImageType.THUMB
+        image_type = (
+            ImageType.LANDSCAPE if ratio > 2.0 or "maxresdefault" in url else ImageType.THUMB
+        )
         # YT thumbnail URLs embed the size as "=wNNNN"; we can request a larger
         # version by rewriting that segment.
         if "=w" in url and width < 600:
@@ -84,11 +86,8 @@ def parse_thumbnails(
 
 
 def parse_artist(instance_id: str, domain: str, artist_obj: dict[str, Any]) -> Artist:
-    artist_id = (
-        artist_obj.get("channelId")
-        or artist_obj.get("id")
-        or artist_obj.get("browseId")
-    )
+    """Build an :class:`Artist` from a ytmusicapi artist object."""
+    artist_id = artist_obj.get("channelId") or artist_obj.get("id") or artist_obj.get("browseId")
     if not artist_id and artist_obj.get("name") == "Various Artists":
         artist_id = VARIOUS_ARTISTS_YTM_ID
     if not artist_id:
@@ -120,6 +119,7 @@ def parse_album(
     album_obj: dict[str, Any],
     album_id: str | None = None,
 ) -> Album:
+    """Build an :class:`Album` from a ytmusicapi album object."""
     album_id = album_id or album_obj.get("id") or album_obj.get("browseId")
     if not album_id:
         raise ValueError("Album has no resolvable id")
@@ -168,7 +168,10 @@ def parse_album(
 
 
 def parse_playlist(instance_id: str, domain: str, playlist_obj: dict[str, Any]) -> Playlist:
-    playlist_id = playlist_obj.get("id") or playlist_obj.get("playlistId") or playlist_obj.get("browseId")
+    """Build a :class:`Playlist` from a ytmusicapi playlist object."""
+    playlist_id = (
+        playlist_obj.get("id") or playlist_obj.get("playlistId") or playlist_obj.get("browseId")
+    )
     if not playlist_id:
         raise ValueError("Playlist has no resolvable id")
 
@@ -210,6 +213,7 @@ def parse_track(
     track_obj: dict[str, Any],
     track_number: int = 0,
 ) -> Track:
+    """Build a :class:`Track` from a ytmusicapi track/video object."""
     video_id = track_obj.get("videoId")
     if not video_id:
         raise ValueError("Track has no videoId")
@@ -217,7 +221,7 @@ def parse_track(
     disc_raw = track_obj.get("disc_number") or track_obj.get("discNumber") or 1
     try:
         disc_num = int(disc_raw)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         disc_num = 1
     track = Track(
         item_id=str(video_id),

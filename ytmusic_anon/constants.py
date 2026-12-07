@@ -15,7 +15,7 @@ DEFAULT_STREAM_URL_EXPIRATION = 3600
 CONF_LANGUAGE = "language"
 CONF_COUNTRY = "country"
 CONF_AUDIO_QUALITY = "audio_quality"
-CONF_PO_TOKEN_SERVER_URL = "po_token_server_url"
+CONF_PO_TOKEN_SERVER_URL = "po_token_server_url"  # noqa: S105  config key name, not a credential
 # Kill switch for the daily yt-dlp auto-upgrade task: disable in case a bad
 # yt-dlp release ever bricks extraction and you need the running pin to stick.
 CONF_YTDLP_AUTO_UPDATE = "ytdlp_auto_update"
@@ -23,7 +23,7 @@ CONF_YTDLP_AUTO_UPDATE = "ytdlp_auto_update"
 # bgutil-ytdlp-pot-provider's addon (ytm_po_token_generator) ships with host_network,
 # so it is reachable from this add-on's container at localhost:4416. Expose as the
 # default; empty value disables PO entirely and we fall back to tv_simply/mweb.
-DEFAULT_PO_TOKEN_SERVER_URL = "http://127.0.0.1:4416"
+DEFAULT_PO_TOKEN_SERVER_URL = "http://127.0.0.1:4416"  # noqa: S105  sidecar URL, not a credential
 
 # yt-dlp format selectors keyed by the audio-quality config value. "best" asks
 # for the highest-quality audio-only format the extraction returns; "medium"

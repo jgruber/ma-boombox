@@ -16,8 +16,11 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import urllib.error
+import urllib.request
 from collections.abc import AsyncGenerator, Callable
-from typing import Any, Literal
+from typing import Any, Literal, cast
+from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 import ytmusicapi
@@ -36,7 +39,7 @@ def _client(language: str) -> ytmusicapi.YTMusic:
 
 async def ytm_search(
     query: str,
-    language: str,
+    language: str,  # noqa: ARG001  callers still pass this; the function forces "en", see comment
     ytm_filter: YTMSearchFilter | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
@@ -60,7 +63,7 @@ async def ytm_search(
                     r["name"] = r.get("artist", r.get("name", ""))
             elif rtype == "playlist":
                 r["id"] = r.get("playlistId") or r.get("browseId")
-        return results[:limit]
+        return cast("list[dict[str, Any]]", results[:limit])
 
     return await asyncio.to_thread(_run)
 
@@ -82,13 +85,15 @@ async def ytm_get_artist(prov_artist_id: str, language: str) -> dict[str, Any]:
         # get_artist drops the channelId it was called with when the backend returns a
         # redirected one, so pin it back.
         artist["channelId"] = prov_artist_id
-        return artist
+        return cast("dict[str, Any]", artist)
 
     return await asyncio.to_thread(_run)
 
 
 async def ytm_get_artist_albums(
-    prov_artist_id: str, language: str, params: str | None = None
+    prov_artist_id: str,
+    language: str,
+    params: str | None = None,  # noqa: ARG001  reserved for future continuation-token paging
 ) -> list[dict[str, Any]]:
     """Fetch all albums for an artist. Uses the artist page's embedded list by default."""
 
@@ -98,11 +103,14 @@ async def ytm_get_artist_albums(
         albums_section = artist.get("albums") or {}
         if albums_section.get("browseId") and albums_section.get("params"):
             # Full discography endpoint when the artist has more albums than fit on the page.
-            return ytm.get_artist_albums(
-                channelId=albums_section["browseId"],
-                params=albums_section["params"],
+            return cast(
+                "list[dict[str, Any]]",
+                ytm.get_artist_albums(
+                    channelId=albums_section["browseId"],
+                    params=albums_section["params"],
+                ),
             )
-        return albums_section.get("results", [])
+        return cast("list[dict[str, Any]]", albums_section.get("results", []))
 
     return await asyncio.to_thread(_run)
 
@@ -112,7 +120,7 @@ async def ytm_get_album(prov_album_id: str, language: str) -> dict[str, Any]:
 
     def _run() -> dict[str, Any]:
         ytm = _client(language)
-        return ytm.get_album(browseId=prov_album_id)
+        return cast("dict[str, Any]", ytm.get_album(browseId=prov_album_id))
 
     return await asyncio.to_thread(_run)
 
@@ -165,7 +173,7 @@ async def ytm_get_playlist(
         pl = ytm.get_playlist(playlistId=prov_playlist_id, limit=limit)
         # ytmusicapi sometimes omits the id in the response.
         pl.setdefault("id", prov_playlist_id)
-        return pl
+        return cast("dict[str, Any]", pl)
 
     return await asyncio.to_thread(_run)
 
@@ -177,11 +185,14 @@ async def ytm_get_watch_playlist(
 
     def _run() -> dict[str, Any]:
         ytm = _client(language)
-        return ytm.get_watch_playlist(
-            videoId=prov_video_id,
-            playlistId=f"RDAMVM{prov_video_id}",
-            limit=limit,
-            radio=True,
+        return cast(
+            "dict[str, Any]",
+            ytm.get_watch_playlist(
+                videoId=prov_video_id,
+                playlistId=f"RDAMVM{prov_video_id}",
+                limit=limit,
+                radio=True,
+            ),
         )
 
     return await asyncio.to_thread(_run)
@@ -192,7 +203,7 @@ async def ytm_get_home(language: str, limit: int = 3) -> list[dict[str, Any]]:
 
     def _run() -> list[dict[str, Any]]:
         ytm = _client(language)
-        return ytm.get_home(limit=limit)
+        return cast("list[dict[str, Any]]", ytm.get_home(limit=limit))
 
     return await asyncio.to_thread(_run)
 
@@ -202,7 +213,7 @@ async def ytm_get_mood_categories(language: str) -> dict[str, Any]:
 
     def _run() -> dict[str, Any]:
         ytm = _client(language)
-        return ytm.get_mood_categories()
+        return cast("dict[str, Any]", ytm.get_mood_categories())
 
     return await asyncio.to_thread(_run)
 
@@ -212,7 +223,7 @@ _YT_DLP_MOD: Any = None
 
 def _get_yt_dlp() -> Any:
     """Import yt_dlp lazily — the module is heavy and only needed at playback time."""
-    global _YT_DLP_MOD
+    global _YT_DLP_MOD  # noqa: PLW0603  module-level cache for the lazy import
     if _YT_DLP_MOD is None:
         _YT_DLP_MOD = importlib.import_module("yt_dlp")
     return _YT_DLP_MOD
@@ -226,10 +237,9 @@ def installed_ytdlp_version() -> str:
         return ""
 
 
-async def pypi_latest_version(
-    http_session: aiohttp.ClientSession, project: str
-) -> str | None:
-    """Return the latest release version of a PyPI project, or ``None`` on error.
+async def pypi_latest_version(http_session: aiohttp.ClientSession, project: str) -> str | None:
+    """
+    Return the latest release version of a PyPI project, or ``None`` on error.
 
     One small GET to the PyPI JSON API. The response is ~50 KiB and PyPI serves
     it with a sensible cache header, so even a daily call is near-free. Called
@@ -241,7 +251,7 @@ async def pypi_latest_version(
         ) as resp:
             resp.raise_for_status()
             data = await resp.json()
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+    except TimeoutError, aiohttp.ClientError, ValueError:
         return None
     version = data.get("info", {}).get("version")
     return str(version) if version else None
@@ -262,15 +272,16 @@ _CLIENT_CASCADE_WITH_PO: tuple[str, ...] = ("ios_producer", "tv_simply")
 _CLIENT_CASCADE_NO_PO: tuple[str, ...] = ("ios_producer", "tv_simply", "mweb")
 
 
-async def extract_stream_format(
+async def extract_stream_format(  # noqa: PLR0913,PLR0917  each arg controls a distinct knob of the extraction; collapsing to a dataclass obscures the API
     video_id: str,
     quality: str = "best",
     po_token_server_url: str | None = None,
-    verbose: bool = False,
+    verbose: bool = False,  # noqa: FBT001,FBT002  named flag in the extraction API
     exclude_clients: tuple[str, ...] = (),
     prefer_client: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve the best anonymous audio stream for a videoId.
+    """
+    Resolve the best anonymous audio stream for a videoId.
 
     Returns the yt-dlp format dict for the chosen stream (keys: url, abr, asr,
     audio_channels, audio_ext, ...). Caller is responsible for extracting the url
@@ -288,7 +299,6 @@ async def extract_stream_format(
         EJS solver (``remote_components: {"ejs:github"}``) produces at runtime
         via a JavaScript runtime (deno) on PATH.
     """
-
     cascade = _CLIENT_CASCADE_WITH_PO if po_token_server_url else _CLIENT_CASCADE_NO_PO
     # When the background probe found a working client, put it at the head
     # so yt-dlp's format merge gives it a shot before the hardcoded cascade.
@@ -301,8 +311,7 @@ async def extract_stream_format(
             clients.append(c)
     if not clients:
         raise RuntimeError(
-            f"No player_client left to try for {video_id} "
-            f"(excluded: {', '.join(exclude_clients)})"
+            f"No player_client left to try for {video_id} (excluded: {', '.join(exclude_clients)})"
         )
 
     def _run() -> dict[str, Any]:
@@ -336,13 +345,14 @@ async def extract_stream_format(
             fmt = next(selector({"formats": info["formats"]}), None)
             if not fmt:
                 raise RuntimeError(f"No playable audio format for {video_id}")
-            return fmt
+            return cast("dict[str, Any]", fmt)
 
     return await asyncio.to_thread(_run)
 
 
 def picked_client_of(fmt: dict[str, Any]) -> str:
-    """Return the googlevideo URL's ``c=`` tag for a resolved format.
+    """
+    Return the googlevideo URL's ``c=`` tag for a resolved format.
 
     Googlevideo stream URLs tag which InnerTube client requested them in the
     ``c=`` query parameter (e.g. ``IOS_PRODUCER``, ``TVHTML5_SIMPLY``, ``WEB_REMIX``).
@@ -350,13 +360,12 @@ def picked_client_of(fmt: dict[str, Any]) -> str:
     :func:`ytdlp_client_for_url_tag` for the translation needed before using
     it as an ``exclude_clients`` entry or a ``prefer_client`` value.
     """
-    from urllib.parse import parse_qs, urlparse
-
-    return parse_qs(urlparse(fmt.get("url", "")).query).get("c", ["?"])[0]
+    return cast("str", parse_qs(urlparse(fmt.get("url", "")).query).get("c", ["?"])[0])
 
 
 def ytdlp_client_for_url_tag(url_tag: str) -> str | None:
-    """Translate a googlevideo ``c=`` tag to yt-dlp's ``player_client`` key.
+    """
+    Translate a googlevideo ``c=`` tag to yt-dlp's ``player_client`` key.
 
     YouTube's InnerTube client-name and yt-dlp's player_client key don't line
     up by casefolding: the URL tag ``TVHTML5_SIMPLY`` is yt-dlp key
@@ -371,14 +380,12 @@ def ytdlp_client_for_url_tag(url_tag: str) -> str | None:
     if not url_tag or url_tag == "?":
         return None
     try:
-        innertube_clients = _get_yt_dlp().extractor.youtube._base.INNERTUBE_CLIENTS
-    except (AttributeError, ImportError):
+        innertube_clients = _get_yt_dlp().extractor.youtube._base.INNERTUBE_CLIENTS  # noqa: SLF001  monkey-walk of yt-dlp internals; no public API for INNERTUBE_CLIENTS
+    except AttributeError, ImportError:
         return None
     target = url_tag.upper()
     for key, cfg in innertube_clients.items():
-        client_name = (
-            ((cfg.get("INNERTUBE_CONTEXT") or {}).get("client") or {}).get("clientName")
-        )
+        client_name = ((cfg.get("INNERTUBE_CONTEXT") or {}).get("client") or {}).get("clientName")
         if client_name and str(client_name).upper() == target:
             return str(key)
     return None
@@ -390,7 +397,7 @@ def ytdlp_client_for_url_tag(url_tag: str) -> str | None:
 _STREAM_CHUNK_BYTES = 1 << 20
 
 
-async def stream_in_chunks(
+async def stream_in_chunks(  # noqa: C901,PLR0912,PLR0913,PLR0915  single async generator that owns the stream state machine (range paging, 403/expiry recovery, client cascade); splitting would obscure the recovery flow
     http_session: aiohttp.ClientSession,
     video_id: str,
     fmt: dict[str, Any],
@@ -402,7 +409,8 @@ async def stream_in_chunks(
     on_client_change: Callable[[str], None] | None = None,
     logger: logging.Logger | None = None,
 ) -> AsyncGenerator[bytes]:
-    """Yield the audio bytes of ``video_id`` with bounded ``Range`` requests.
+    """
+    Yield the audio bytes of ``video_id`` with bounded ``Range`` requests.
 
     Bounded ``Range: bytes=START-END`` requests are more reliable than the
     open-ended ``Range: bytes=N-`` request ffmpeg sends by default, so we do
@@ -511,7 +519,7 @@ async def stream_in_chunks(
                     if winner_key:
                         try:
                             on_client_change(winner_key)
-                        except Exception:  # noqa: BLE001 — never kill a stream on a callback bug
+                        except Exception:
                             log.exception(
                                 "on_client_change callback raised for %s; continuing stream",
                                 winner_key,
@@ -558,14 +566,15 @@ async def stream_in_chunks(
 _PROBE_VIDEO_ID = "dQw4w9WgXcQ"
 
 
-async def discover_working_client(
+async def discover_working_client(  # noqa: C901  single probe routine that walks candidate clients and inspects the HTTP response; splitting would obscure the cascade logic
     po_token_server_url: str | None,
     *,
     quality: str = "best",
     candidates: tuple[str, ...] | None = None,
     logger: logging.Logger | None = None,
 ) -> str | None:
-    """Return the first ``player_client`` whose stream URL plays with plain GET.
+    """
+    Return the first ``player_client`` whose stream URL plays with plain GET.
 
     Iterates every anonymous-capable client yt-dlp knows about (keys of
     :data:`yt_dlp.extractor.youtube._base.INNERTUBE_CLIENTS`, filtered to the
@@ -584,19 +593,16 @@ async def discover_working_client(
         winner on the first try.
     :param logger: Optional provider logger; a module logger is used otherwise.
     """
-    import urllib.error
-    import urllib.request
-
     log = logger or _LOGGER
     if candidates is None:
         yt_dlp = _get_yt_dlp()
         try:
             all_clients = tuple(
                 name
-                for name, cfg in yt_dlp.extractor.youtube._base.INNERTUBE_CLIENTS.items()
+                for name, cfg in yt_dlp.extractor.youtube._base.INNERTUBE_CLIENTS.items()  # noqa: SLF001  monkey-walk of yt-dlp internals; no public API
                 if not cfg.get("REQUIRE_AUTH")
             )
-        except (AttributeError, ImportError):
+        except AttributeError, ImportError:
             # yt-dlp's internals move; fall back to our hardcoded cascade on break
             all_clients = _CLIENT_CASCADE_NO_PO
         # Put known-good ones first so a healthy system finishes in one probe
@@ -627,18 +633,18 @@ async def discover_working_client(
                     "remote_components": {"ejs:github"},
                 }
             ) as ydl:
-                info = ydl.extract_info(
-                    f"{YT_DOMAIN}/watch?v={_PROBE_VIDEO_ID}", download=False
-                )
+                info = ydl.extract_info(f"{YT_DOMAIN}/watch?v={_PROBE_VIDEO_ID}", download=False)
         except Exception as err:  # noqa: BLE001 — yt-dlp raises many subclasses
             return f"extract: {err.__class__.__name__}"
         url = info.get("url") or ""
         if not url:
             return "extract: no url"
+        if not url.startswith(("http://", "https://")):
+            return "probe: non-http url"
         try:
-            req = urllib.request.Request(url, headers={"Range": "bytes=0-"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                return resp.status
+            req = urllib.request.Request(url, headers={"Range": "bytes=0-"})  # noqa: S310  scheme checked above
+            with urllib.request.urlopen(req, timeout=8) as resp:  # noqa: S310  scheme checked above
+                return cast("int", resp.status)
         except urllib.error.HTTPError as err:
             return err.code
         except Exception as err:  # noqa: BLE001
@@ -651,7 +657,5 @@ async def discover_working_client(
             log.info("player_client probe: %s works (HTTP %s)", client, result)
             return client
         log.debug("player_client probe: %s -> %s", client, result)
-    log.warning(
-        "player_client probe: no candidate returned 2xx (tried %s)", ", ".join(candidates)
-    )
+    log.warning("player_client probe: no candidate returned 2xx (tried %s)", ", ".join(candidates))
     return None

@@ -1,4 +1,5 @@
-"""Tests of the provider, loaded by a real server.
+"""
+Tests of the provider, loaded by a real server.
 
 Boombox resolves playback through yt-dlp, which on current YouTube clients
 requires a PO Token sidecar that is not available in the catalog's CI
